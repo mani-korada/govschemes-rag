@@ -1,0 +1,7 @@
+config.py
+.env
+__pycache__/
+venv/
+faiss_index/
+data/
+listmodels.py
