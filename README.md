@@ -1,5 +1,7 @@
 # Government Schemes RAG Chatbot
 
+**Live demo:** https://govschemes-rag-74ifyfdhdcxphbpfihhide.streamlit.app/
+
 A retrieval-augmented generation (RAG) chatbot that answers questions about Indian
 government welfare schemes using official government PDF documents.
 
@@ -15,7 +17,7 @@ government welfare schemes using official government PDF documents.
 
 - Python, Streamlit
 - Google Gemini API (gemini-3.5-flash + gemini-embedding-001)
-- FAISS (vector search)
+- LangChain, FAISS (vector search)
 - PyPDF (document loading)
 
 ## How it works
@@ -28,9 +30,9 @@ government welfare schemes using official government PDF documents.
 
 ## Setup
 
-1. Install dependencies: `pip install streamlit google-generativeai faiss-cpu pypdf`
+1. Install dependencies: `pip install -r requirements.txt`
 2. Create a `config.py` file in the project folder with your own Gemini key:
    `GEMINI_KEY = "your_api_key_here"`
 3. Put your scheme PDFs in the `data/` folder
 4. Run `python ingest.py` once to build the index
-5. Run `streamlit run app.py`
+5. Run `streamlit run app.py
