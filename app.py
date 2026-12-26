@@ -1,6 +1,11 @@
+import os
+import tempfile
+
 import streamlit as st
+from langchain_community.document_loaders import PyPDFLoader
 from langchain_community.vectorstores import FAISS
-from langchain_google_genai import GoogleGenerativeAIEmbeddings, ChatGoogleGenerativeAI
+from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 try:
     from config import GEMINI_KEY
@@ -20,7 +25,7 @@ h1 { font-size: 2rem; margin-bottom: 0rem; }
 """, unsafe_allow_html=True)
 
 st.markdown("<h1>Government Schemes Assistant</h1>", unsafe_allow_html=True)
-st.markdown("<div class='sub'>PM-KISAN | Ayushman Bharat | National Scholarship Portal</div>", unsafe_allow_html=True)
+st.markdown('<div class="sub">PM-KISAN | Ayushman Bharat | National Scholarship Portal</div>', unsafe_allow_html=True)
 
 @st.cache_resource
 def load_db():
@@ -28,78 +33,88 @@ def load_db():
     return FAISS.load_local("faiss_index", emb, allow_dangerous_deserialization=True)
 
 db = load_db()
+llm = ChatGoogleGenerativeAI(model="gemini-3.5-flash", api_key=GEMINI_KEY, temperature=0.2)
 
 if "history" not in st.session_state:
     st.session_state.history = []
+if "docs_added" not in st.session_state:
+    st.session_state.docs_added = []
 
 with st.sidebar:
-    st.subheader("Eligibility check")
+    st.markdown("### Eligibility check")
     age = st.number_input("Age", min_value=1, max_value=100, value=21)
     income = st.number_input("Annual family income (Rs)", min_value=0, max_value=5000000, value=100000, step=10000)
-    occupation = st.selectbox("Occupation", ["Farmer", "Student", "Salaried", "Self-employed", "Unemployed", "Other"])
-    state = st.text_input("State", "Telangana")
-    use_profile = st.checkbox("Include my details in the question", value=False)
+    occupation = st.selectbox("Occupation", ["Student", "Farmer", "Private employee", "Government employee", "Self employed", "Unemployed", "Other"])
+    state = st.selectbox("State", ["Andhra Pradesh", "Telangana", "Tamil Nadu", "Karnataka", "Kerala", "Maharashtra", "Odisha", "Other"])
+    include_details = st.checkbox("Include my details in the question", value=False)
+
     st.divider()
-    st.caption("Answers come only from the loaded scheme documents, with citations.")
+    st.markdown("### Add a document")
+    uploaded = st.file_uploader("Upload a scheme PDF", type=["pdf"])
+    if uploaded is not None and st.button("Add to knowledge base"):
+        with st.spinner("Reading and indexing..."):
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+                tmp.write(uploaded.read())
+                tmp_path = tmp.name
+            pages = PyPDFLoader(tmp_path).load()
+            for page in pages:
+                page.metadata["source"] = uploaded.name
+            splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=150)
+            chunks = splitter.split_documents(pages)
+            db.add_documents(chunks)
+            os.unlink(tmp_path)
+        st.session_state.docs_added.append(f"{uploaded.name} ({len(chunks)} chunks)")
+        st.success("Added: " + uploaded.name)
 
-with st.form("ask_form"):
-    q = st.text_input("Your question / Mee prashna", placeholder="e.g. What is the eligibility for PM-KISAN?")
-    asked = st.form_submit_button("Ask")
+    if st.session_state.docs_added:
+        st.caption("Added in this session: " + ", ".join(st.session_state.docs_added))
 
-if asked and q:
-    docs = db.similarity_search(q, k=4)
-    context = ""
-    for i, d in enumerate(docs):
-        context += "[" + str(i + 1) + "] " + d.page_content + "\n\n"
-
-    profile = ""
-    if use_profile:
-        profile = "User profile: age " + str(age) + ", annual family income Rs " + str(income) + ", occupation " + occupation + ", state " + state + ".\n"
-
-    history_text = ""
-    for turn in st.session_state.history[-3:]:
-        history_text += "Q: " + turn[0] + "\nA: " + turn[1][:300] + "\n"
-
-    telugu = any(0x0C00 <= ord(ch) <= 0x0C7F for ch in q)
-    lang = "Telugu" if telugu else "English"
-
-    prompt = "You are an assistant for Indian government schemes. Answer ONLY from the context. If the answer is not in the context, say you do not know. Answer in " + lang + ". Cite sources like [1], [2].\n\n" + profile + "Previous conversation:\n" + history_text + "\nContext:\n" + context + "\nQuestion: " + q
-
-    models = ["gemini-3.5-flash", "gemini-3.8-flash", "gemini-2.5-flash"]
-    answer = None
-    last_err = None
-    for m in models:
-        try:
-            llm = ChatGoogleGenerativeAI(model=m, api_key=GEMINI_KEY, temperature=0.2)
-            resp = llm.invoke(prompt)
-            try:
-                answer = resp.text
-            except Exception:
-                answer = resp.content
-            if not isinstance(answer, str):
-                answer = str(answer)
-            break
-        except Exception as e:
-            last_err = e
-
-    if answer is None:
-        st.error("Model error: " + str(last_err))
-    else:
-        sources = []
-        for i, d in enumerate(docs):
-            sources.append(str(i + 1) + ". " + str(d.metadata.get("source", "")) + " (page " + str(d.metadata.get("page", "?")) + ")")
-        st.session_state.history.append((q, answer, sources))
-
-for turn in st.session_state.history:
-    with st.chat_message("user"):
-        st.write(turn[0])
-    with st.chat_message("assistant"):
-        st.write(turn[1])
-        with st.expander("Sources"):
-            for s in turn[2]:
-                st.write(s)
-
-if st.session_state.history:
+    st.divider()
     if st.button("Clear chat"):
         st.session_state.history = []
         st.rerun()
+
+    st.caption("Answers come only from the loaded scheme documents, with citations.")
+
+for message in st.session_state.history:
+    with st.chat_message(message["role"]):
+        st.markdown(message["content"])
+        if message.get("sources"):
+            with st.expander("Sources"):
+                for source in message["sources"]:
+                    st.write(source)
+
+question = st.text_input("Your question / Mee prashna", key="question_box")
+
+if st.button("Ask") and question.strip():
+    if include_details:
+        full_question = (
+            f"{question}\n\nMy details: age {age}, annual family income Rs {income}, "
+            f"occupation {occupation}, state {state}."
+        )
+    else:
+        full_question = question
+
+    with st.spinner("Searching the scheme documents..."):
+        docs = db.similarity_search(full_question, k=4)
+        context = "\n\n".join(
+            f"[{d.metadata.get('source', 'document')} page {int(d.metadata.get('page', 0)) + 1}]\n{d.page_content}"
+            for d in docs
+        )
+        prompt = (
+            "You are an assistant for Indian government welfare schemes. "
+            "Answer ONLY from the context below. If the answer is not in the context, "
+            "say that the provided documents do not contain that information.\n\n"
+            f"CONTEXT:\n{context}\n\n"
+            f"QUESTION: {full_question}\n\n"
+            "ANSWER:"
+        )
+        answer = llm.invoke(prompt).content
+        sources = sorted({
+            f"{d.metadata.get('source', 'document')} - page {int(d.metadata.get('page', 0)) + 1}"
+            for d in docs
+        })
+
+    st.session_state.history.append({"role": "user", "content": question, "sources": []})
+    st.session_state.history.append({"role": "assistant", "content": answer, "sources": sources})
+    st.rerun()
